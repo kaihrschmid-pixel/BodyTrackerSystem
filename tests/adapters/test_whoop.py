@@ -148,7 +148,7 @@ class TestTokenRefresh:
         mock_client_instance.__aexit__ = AsyncMock(return_value=False)
 
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr("adapters.wearables.whoop.httpx.AsyncClient",
+            mp.setattr("httpx.AsyncClient",
                        lambda **kw: mock_client_instance)
             await adapter._refresh_access_token()
 
@@ -169,7 +169,7 @@ class TestTokenRefresh:
         mock_client_instance.__aexit__ = AsyncMock(return_value=False)
 
         with pytest.MonkeyPatch.context() as mp:
-            mp.setattr("adapters.wearables.whoop.httpx.AsyncClient",
+            mp.setattr("httpx.AsyncClient",
                        lambda **kw: mock_client_instance)
             with pytest.raises(RuntimeError, match="refresh token may be expired"):
                 await adapter._refresh_access_token()

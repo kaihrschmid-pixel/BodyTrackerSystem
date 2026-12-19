@@ -40,7 +40,7 @@ class TestExtractSilhouetteAsync:
     def test_raises_file_not_found_for_missing_image(self, tmp_path):
         missing = tmp_path / "ghost.jpg"
         with pytest.raises(FileNotFoundError, match="ghost.jpg"):
-            asyncio.get_event_loop().run_until_complete(
+            asyncio.run(
                 extract_silhouette(missing)
             )
 
@@ -50,9 +50,11 @@ class TestExtractSilhouetteAsync:
         img.write_bytes(b"fake")  # exists on disk
 
         called_args = []
+        patched = []
 
         async def run():
             with patch("core.imaging._extract_silhouette_sync") as mock_sync:
+                patched.append(mock_sync)
                 mock_sync.return_value = tmp_path / "photo_silhouette.png"
                 # Patch run_in_executor to call the function directly
                 # (avoids needing a real thread pool in tests)
@@ -73,10 +75,10 @@ class TestExtractSilhouetteAsync:
 
             return result
 
-        result = asyncio.get_event_loop().run_until_complete(run())
+        result = asyncio.run(run())
         # The sync function was handed off to the executor
         assert len(called_args) == 1
-        assert called_args[0][0].__name__ == "_extract_silhouette_sync"
+        assert called_args[0][0] is patched[0]
 
     def test_default_output_dir_is_silhouettes_subdir(self, tmp_path):
         img = tmp_path / "photo.jpg"
@@ -96,7 +98,7 @@ class TestExtractSilhouetteAsync:
                 ):
                     return await extract_silhouette(img)  # no output_dir given
 
-        result = asyncio.get_event_loop().run_until_complete(run())
+        result = asyncio.run(run())
         # The sync function was called with output_dir = img.parent/silhouettes
         assert result == expected_sil
 
@@ -119,7 +121,7 @@ class TestExtractSilhouetteAsync:
                 ):
                     await extract_silhouette(img, output_dir=custom_dir)
 
-        asyncio.get_event_loop().run_until_complete(run())
+        asyncio.run(run())
         # Second positional arg to _extract_silhouette_sync is output_dir
         assert captured[0][1] == custom_dir
 

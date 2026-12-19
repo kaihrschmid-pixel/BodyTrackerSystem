@@ -141,7 +141,7 @@ class TestManualAdapterCSV:
         await adapter.connect()
         await adapter.read()
 
-        with pytest.raises(StopIteration):
+        with pytest.raises(RuntimeError, match="No more rows"):
             await adapter.read()
 
     @pytest.mark.asyncio

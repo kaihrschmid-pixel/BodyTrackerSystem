@@ -379,7 +379,8 @@ class Database:
                       m.weight_kg, m.body_fat_pct, m.muscle_mass_kg,
                       m.bone_mass_kg, m.water_pct, m.phase_angle,
                       m.visceral_fat_index, m.bmr_kcal,
-                      m.heart_rate_bpm, m.adapter_name
+                      m.heart_rate_bpm, m.pulse_wave_velocity, m.vascular_age,
+                      m.nerve_health_score, m.adapter_name
                FROM sessions s
                JOIN measurements m ON m.session_id = s.id
                WHERE s.profile_id = ?

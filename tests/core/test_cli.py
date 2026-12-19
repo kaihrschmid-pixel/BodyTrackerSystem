@@ -173,7 +173,7 @@ class TestCmdMeasure:
             "ai_summary": None,
         })
 
-        with patch("core.cli.Scheduler", return_value=mock_scheduler):
+        with patch("core.scheduler.Scheduler", return_value=mock_scheduler):
             await cmd_measure(config, notes=None)
 
         mock_scheduler.setup.assert_awaited_once()
@@ -196,7 +196,7 @@ class TestCmdMeasure:
             "photo_path": "x", "wearable_sources": [], "ai_summary": None,
         })
 
-        with patch("core.cli.Scheduler", return_value=mock_scheduler):
+        with patch("core.scheduler.Scheduler", return_value=mock_scheduler):
             await cmd_measure(config, notes="fasted")
 
         mock_scheduler.run_session.assert_awaited_once_with(notes="fasted")
@@ -259,7 +259,7 @@ class TestCmdAdapters:
             "wearables": ["oura", "garmin"],
         }
 
-        with patch("core.cli.list_available_adapters", return_value=mock_adapters):
+        with patch("adapters.registry.list_available_adapters", return_value=mock_adapters):
             cmd_adapters()
 
         captured = capsys.readouterr()
@@ -324,7 +324,7 @@ class TestRunLocalOAuthServer:
 
         # Patch just the HTTPServer and webbrowser — the handler class handles params internally
         with (
-            patch("core.cli.webbrowser") as mock_wb,
+            patch("webbrowser.open") as mock_wb,
             patch("core.cli.asyncio.get_event_loop") as mock_loop,
         ):
             mock_executor = AsyncMock()
@@ -360,7 +360,7 @@ class TestRunLocalOAuthServer:
                 def server_close(self):
                     pass
 
-            with patch("core.cli.HTTPServer", FakeHTTPServer):
+            with patch("http.server.HTTPServer", FakeHTTPServer):
                 result = await _run_local_oauth_server("http://example.com/auth", port=9753)
 
         assert result.get("code") == "TOKEN_X"
@@ -381,9 +381,9 @@ class TestRunLocalOAuthServer:
                 pass
 
         with (
-            patch("core.cli.webbrowser"),
+            patch("webbrowser.open"),
             patch("core.cli.asyncio.get_event_loop") as mock_loop,
-            patch("core.cli.HTTPServer", EmptyHTTPServer),
+            patch("http.server.HTTPServer", EmptyHTTPServer),
         ):
             async def fake_run_in_executor(executor, fn):
                 fn()
