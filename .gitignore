@@ -28,3 +28,6 @@ files.zip
 # IDE
 .vscode/
 .idea/
+
+# Local configuration (may contain tokens)
+/config.yaml
