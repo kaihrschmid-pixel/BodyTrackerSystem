@@ -27,6 +27,10 @@ Supported record types:
   HKCategoryTypeIdentifierSleepAnalysis         → sleep_duration_h, sleep stages
   HKQuantityTypeIdentifierBodyTemperature       → body_temperature_delta (delta)
 
+Steps, energy and sleep can be recorded by several sources at once (e.g.
+iPhone and a band). To avoid double counting, only the source with the highest
+daily total is used.
+
 Configuration:
     wearables:
       apple_health:
@@ -71,6 +75,11 @@ _SLEEP_ASLEEP   = "HKCategoryValueSleepAnalysisAsleep"
 _SLEEP_DEEP     = "HKCategoryValueSleepAnalysisAsleepDeep"
 _SLEEP_REM      = "HKCategoryValueSleepAnalysisAsleepREM"
 _SLEEP_CORE     = "HKCategoryValueSleepAnalysisAsleepCore"
+_SLEEP_UNSPEC   = "HKCategoryValueSleepAnalysisAsleepUnspecified"
+_ASLEEP_VALUES  = {_SLEEP_ASLEEP, _SLEEP_UNSPEC, _SLEEP_CORE, _SLEEP_DEEP, _SLEEP_REM}
+
+# Bump when the summary logic changes so stale caches are re-parsed
+_CACHE_VERSION = 2
 
 
 class AppleHealthAdapter(WearableAdapter):
@@ -118,12 +127,14 @@ class AppleHealthAdapter(WearableAdapter):
             export_mtime = self._export_path.stat().st_mtime
             if cache_mtime >= export_mtime:
                 try:
-                    self._daily = json.loads(self._cache_path.read_text())
-                    logger.info(
-                        "Apple Health: loaded %d days from cache %s",
-                        len(self._daily), self._cache_path,
-                    )
-                    return
+                    cache = json.loads(self._cache_path.read_text())
+                    if cache.get("version") == _CACHE_VERSION:
+                        self._daily = cache["days"]
+                        logger.info(
+                            "Apple Health: loaded %d days from cache %s",
+                            len(self._daily), self._cache_path,
+                        )
+                        return
                 except (json.JSONDecodeError, OSError):
                     logger.warning("Apple Health cache invalid — re-parsing")
 
@@ -137,7 +148,9 @@ class AppleHealthAdapter(WearableAdapter):
         if self._cache_path:
             try:
                 self._cache_path.parent.mkdir(parents=True, exist_ok=True)
-                self._cache_path.write_text(json.dumps(self._daily))
+                self._cache_path.write_text(
+                    json.dumps({"version": _CACHE_VERSION, "days": self._daily})
+                )
                 logger.debug("Apple Health cache written: %s", self._cache_path)
             except OSError as exc:
                 logger.warning("Could not write Apple Health cache: %s", exc)
@@ -210,8 +223,12 @@ class AppleHealthAdapter(WearableAdapter):
 
         # day → metric_type → list of float values
         accum: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
-        # day → list of (start_dt, end_dt, value) for sleep
-        sleep_records: dict[str, list] = defaultdict(list)
+        # day → source → list of (start_dt, end_dt, value) for sleep
+        sleep_records: dict[str, dict[str, list]] = defaultdict(lambda: defaultdict(list))
+        # day → metric_type → source → summed value
+        totals: dict[str, dict[str, dict[str, float]]] = defaultdict(
+            lambda: defaultdict(lambda: defaultdict(float))
+        )
 
         context = ET.iterparse(str(export_path), events=("start",))
         parsed = 0
@@ -226,6 +243,7 @@ class AppleHealthAdapter(WearableAdapter):
             end_str = elem.get("endDate", "")
             val_str = elem.get("value", "")
             date_key = start_str[:10] if start_str else ""
+            source = elem.get("sourceName", "")
 
             if not date_key:
                 elem.clear()
@@ -235,7 +253,10 @@ class AppleHealthAdapter(WearableAdapter):
             internal_key = _RECORD_MAP.get(rtype)
             if internal_key and val_str:
                 try:
-                    accum[date_key][internal_key].append(float(val_str))
+                    if internal_key in ("steps", "active_kcal", "basal_kcal"):
+                        totals[date_key][internal_key][source] += float(val_str)
+                    else:
+                        accum[date_key][internal_key].append(float(val_str))
                     parsed += 1
                 except ValueError:
                     pass
@@ -245,7 +266,7 @@ class AppleHealthAdapter(WearableAdapter):
                 try:
                     start_dt = _parse_hk_date(start_str)
                     end_dt = _parse_hk_date(end_str)
-                    sleep_records[date_key].append((start_dt, end_dt, val_str))
+                    sleep_records[date_key][source].append((start_dt, end_dt, val_str))
                     parsed += 1
                 except ValueError:
                     pass
@@ -259,12 +280,6 @@ class AppleHealthAdapter(WearableAdapter):
 
         for date_key, metrics in accum.items():
             s: dict = {}
-            if "steps" in metrics:
-                s["steps_sum"] = sum(metrics["steps"])
-            if "active_kcal" in metrics:
-                s["active_kcal_sum"] = sum(metrics["active_kcal"])
-            if "basal_kcal" in metrics:
-                s["basal_kcal_sum"] = sum(metrics["basal_kcal"])
             if "hr" in metrics:
                 s["hr_min"] = min(metrics["hr"])
                 s["hr_avg"] = sum(metrics["hr"]) / len(metrics["hr"])
@@ -276,24 +291,28 @@ class AppleHealthAdapter(WearableAdapter):
                 s["body_temp_values"] = metrics["body_temp"]
             daily[date_key] = s
 
-        # Merge sleep data
-        for date_key, records in sleep_records.items():
+        for date_key, metrics in totals.items():
             s = daily.setdefault(date_key, {})
-            asleep_s = deep_s = rem_s = 0.0
-            for start_dt, end_dt, val in records:
-                dur = (end_dt - start_dt).total_seconds()
-                if val == _SLEEP_ASLEEP or val == _SLEEP_CORE:
-                    asleep_s += dur
-                elif val == _SLEEP_DEEP:
-                    deep_s += dur
-                elif val == _SLEEP_REM:
-                    rem_s += dur
-            if asleep_s > 0:
-                s["sleep_asleep_h"] = asleep_s / 3600
-            if deep_s > 0:
-                s["sleep_deep_h"] = deep_s / 3600
-            if rem_s > 0:
-                s["sleep_rem_h"] = rem_s / 3600
+            for key, per_source in metrics.items():
+                s[f"{key}_sum"] = max(per_source.values())
+
+        # Merge sleep data
+        for date_key, per_source in sleep_records.items():
+            s = daily.setdefault(date_key, {})
+            nights = []
+            for records in per_source.values():
+                stages: dict[str, float] = defaultdict(float)
+                for start_dt, end_dt, val in records:
+                    if val in _ASLEEP_VALUES:
+                        stages[val] += (end_dt - start_dt).total_seconds()
+                nights.append(stages)
+            best = max(nights, key=lambda n: sum(n.values()))
+            if best:
+                s["sleep_asleep_h"] = sum(best.values()) / 3600
+            if best.get(_SLEEP_DEEP):
+                s["sleep_deep_h"] = best[_SLEEP_DEEP] / 3600
+            if best.get(_SLEEP_REM):
+                s["sleep_rem_h"] = best[_SLEEP_REM] / 3600
 
         return daily
 
