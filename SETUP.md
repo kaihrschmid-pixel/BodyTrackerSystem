@@ -447,7 +447,7 @@ body-tracker measure
 body-tracker daemon
 
 # Start the web dashboard
-uvicorn ui.api:app --host 127.0.0.1 --port 8000
+uvicorn ui.api:app_from_config --factory --host 127.0.0.1 --port 8000
 # Open http://localhost:8000
 
 # View recent history in terminal

@@ -16,7 +16,9 @@ Endpoints:
     WS   /ws                        Live session events
 
 Run:
-    uvicorn ui.api:app --host 127.0.0.1 --port 8000
+    uvicorn ui.api:app_from_config --factory --host 127.0.0.1 --port 8000
+
+Reads ./config.yaml, or the file named in BODY_TRACKER_CONFIG.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import mimetypes
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
@@ -64,7 +67,14 @@ def create_app(db: Database, scheduler=None, config: dict = {}) -> FastAPI:
         if _scheduler:
             _scheduler.event_bus.on("session_complete", _broadcast_ws)
             _scheduler.event_bus.on("daily_reminder", _broadcast_ws)
-        yield
+        opened_here = db._conn is None
+        if opened_here:
+            await db.init()
+        try:
+            yield
+        finally:
+            if opened_here:
+                await db.close()
 
     app = FastAPI(title="Body Tracker API", version="0.1.0", lifespan=lifespan)
 
@@ -88,9 +98,21 @@ def create_app(db: Database, scheduler=None, config: dict = {}) -> FastAPI:
     return app
 
 
+def app_from_config() -> FastAPI:
+    """Standalone dashboard: read-only on hardware, so no scheduler."""
+    from core.cli import load_config
+
+    config = load_config(os.environ.get("BODY_TRACKER_CONFIG", "config.yaml"))
+    return create_app(Database(config["storage"]["db_path"]), config=config)
+
+
 # ---------------------------------------------------------------------------
 # Sessions
 # ---------------------------------------------------------------------------
+
+class TriggerReq(BaseModel):
+    notes: Optional[str] = None
+    profile_id: int = 1
 
 def _sessions_router() -> APIRouter:
     r = APIRouter(prefix="/api/sessions", tags=["sessions"])
@@ -108,10 +130,6 @@ def _sessions_router() -> APIRouter:
         if not data:
             raise HTTPException(404, f"Session {session_id} not found")
         return data
-
-    class TriggerReq(BaseModel):
-        notes: Optional[str] = None
-        profile_id: int = 1
 
     @r.post("/trigger")
     async def trigger_session(req: TriggerReq):

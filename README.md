@@ -21,7 +21,7 @@ body-tracker init
 body-tracker measure
 
 # Start the dashboard server
-uvicorn ui.api:app --host 127.0.0.1 --port 8000
+uvicorn ui.api:app_from_config --factory --host 127.0.0.1 --port 8000
 # Open http://localhost:8000
 ```
 

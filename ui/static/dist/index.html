@@ -313,9 +313,7 @@ svg.chart { overflow: visible; display: block; width: 100%; }
 
     <div class="hw-section">
       <div class="nav-label" style="padding:0 0 6px">Hardware</div>
-      <div class="hw-item"><div class="hw-dot"></div><div class="hw-label">Withings Body Scan</div></div>
-      <div class="hw-item"><div class="hw-dot"></div><div class="hw-label">V4L2 · /dev/video0</div></div>
-      <div class="hw-item"><div class="hw-dot"></div><div class="hw-label">Oura · Wearable</div></div>
+      <div id="hw-list"></div>
     </div>
   </aside>
 
@@ -442,62 +440,33 @@ svg.chart { overflow: visible; display: block; width: 100%; }
 
 <script>
 // ═══════════════════════════════════════════════════════════════════
-// DATA — 90 days of realistic demo data
+// DATA — loaded from the API
 // ═══════════════════════════════════════════════════════════════════
-const sessions = [];
-const now = new Date();
-for (let i = 89; i >= 0; i--) {
-  const d = new Date(now);
-  d.setDate(d.getDate() - i);
-  const p = i / 89;  // 0 = newest day, progress towards 1 = 89 days ago
-  // Trends: weight down slightly, fat down, muscle up, phase up
-  const weight     = 83.6 - (1 - p) * 1.8 + Math.sin(i * 0.43) * 0.35;
-  const fat        = 20.1 - (1 - p) * 1.6 + Math.sin(i * 0.37) * 0.28;
-  const muscle     = 61.2 + (1 - p) * 1.4 + Math.sin(i * 0.51) * 0.18;
-  const phase      = 5.72 + (1 - p) * 0.52 + Math.sin(i * 0.61) * 0.12;
-  const visceral   = 9.1  - (1 - p) * 0.8  + Math.sin(i * 0.29) * 0.2;
-  const water      = 56.8 + (1 - p) * 0.6  + Math.sin(i * 0.44) * 0.5;
-  const hr         = 63 + Math.round(Math.sin(i * 0.55) * 4);
-  const bmr        = 1815 + Math.round((1 - p) * 22);
-  sessions.push({
-    id: 90 - i,
-    date: d.toISOString(),
-    weight: +weight.toFixed(1),
-    fat:    +fat.toFixed(1),
-    muscle: +muscle.toFixed(1),
-    phase:  +phase.toFixed(2),
-    bone:   3.42,
-    water:  +water.toFixed(1),
-    visceral: +visceral.toFixed(1),
-    hr,
-    bmr,
-    vascular_age: 28,
-    nerve_score: 82,
-    ecm_bcm: 0.81,
-    seg: { larm: 3.19, rarm: 3.28, lleg: 10.08, rleg: 10.22, torso: 26.1 },
-    source: (i % 11 === 0) ? 'manual' : 'scale',
-    context: {
-      oura: {
-        sleep_score: Math.round(78 + Math.sin(i * 0.7) * 10),
-        hrv_ms:      +(48 + Math.sin(i * 0.55) * 8).toFixed(1),
-        rest_hr:     Math.round(58 + Math.sin(i * 0.4) * 4),
-        readiness:   Math.round(75 + Math.sin(i * 0.65) * 12),
-        steps:       Math.round(8200 + Math.sin(i * 0.8) * 2400),
-        deep_h:      +(1.7 + Math.sin(i * 0.5) * 0.4).toFixed(1),
-        sleep_h:     +(7.3 + Math.sin(i * 0.3) * 0.6).toFixed(1),
-      }
-    },
-    ai: {
-      summary: 'Körperkomposition verbessert sich kontinuierlich — Phasenwinkel auf neuem 30-Tage-Hoch von 6.24°. ECM/BCM-Verhältnis von 0.81 zeigt optimale Zellhydration.',
-      trends:  'Konsistenter Muskelaufbau von +14g täglich über 8 Wochen. Phasenwinkel-Verbesserung korreliert stark mit Trainingsfrequenz. Viszeralfett-Index sinkt stetig.',
-      recs:    'Wöchentliches Proteinsoll auf 158g erhöhen basierend auf aktueller Muskelsyntheserate. Eine weitere Krafteinheit pro Woche einplanen. Aktuelle Schlafqualität ist optimal.',
-    }
-  });
+let data = [];        // newest first
+let selectedId = null;
+
+async function api(path, options) {
+  const res = await fetch(path, options);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || `HTTP ${res.status}`);
+  }
+  return res.json();
 }
 
-// newest first for display
-const data = sessions.slice().reverse();
-let selectedId = data[0].id;
+function esc(v) {
+  return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function toSession(row) {
+  return {
+    id: row.id, date: row.recorded_at, source: row.trigger_source,
+    weight: row.weight_kg, fat: row.body_fat_pct, muscle: row.muscle_mass_kg,
+    bone: row.bone_mass_kg, water: row.water_pct, phase: row.phase_angle,
+    visceral: row.visceral_fat_index, bmr: row.bmr_kcal, hr: row.heart_rate_bpm,
+    vascular_age: row.vascular_age, nerve_score: row.nerve_health_score,
+  };
+}
 
 // ═══════════════════════════════════════════════════════════════════
 // NAVIGATION
@@ -536,12 +505,15 @@ function makeSVGChart(svgId, datasets, opts = {}) {
 
   // Flatten all values to get global range
   const allVals = datasets.flatMap(d => d.values.filter(v => v != null));
-  if (!allVals.length) return;
+  if (!allVals.length) {
+    svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" font-family="'DM Mono',monospace" font-size="10" fill="#60606a" text-anchor="middle">Keine Daten</text>`;
+    return;
+  }
   let lo = Math.min(...allVals), hi = Math.max(...allVals);
   const range = hi - lo || 1;
   lo -= range * .1; hi += range * .1;
 
-  const toX = i => pad.l + (i / (datasets[0].values.length - 1)) * cw;
+  const toX = i => pad.l + (datasets[0].values.length > 1 ? i / (datasets[0].values.length - 1) : 0.5) * cw;
   const toY = v => pad.t + ch - ((v - lo) / (hi - lo)) * ch;
 
   let html = '';
@@ -568,10 +540,15 @@ function makeSVGChart(svgId, datasets, opts = {}) {
   // Area + lines
   datasets.forEach(ds => {
     const pts = ds.values.map((v, i) => v != null ? `${toX(i)},${toY(v)}` : null).filter(Boolean);
-    if (pts.length < 2) return;
+    if (!pts.length) return;
+    if (pts.length === 1) {
+      const [x, y] = pts[0].split(',');
+      html += `<circle cx="${x}" cy="${y}" r="3" fill="${ds.color}"/>`;
+      return;
+    }
 
     if (ds.area) {
-      const firstX = toX(0), lastX = toX(ds.values.length - 1);
+      const firstX = pts[0].split(',')[0], lastX = pts[pts.length - 1].split(',')[0];
       const areaPath = `M${firstX},${pad.t + ch} L${pts[0]} ${pts.slice(1).map(p => 'L' + p).join(' ')} L${lastX},${pad.t + ch}Z`;
       html += `<defs><linearGradient id="g${svgId}${ds.key}" x1="0" y1="0" x2="0" y2="1">
         <stop offset="0%" stop-color="${ds.color}" stop-opacity="0.25"/>
@@ -615,7 +592,9 @@ function renderKPI() {
   const d = (a, b) => a != null && b != null ? +(a - b).toFixed(2) : null;
 
   const sparkVals = (key) => data.slice(0, 30).reverse().map(s => s[key]);
-  function spark(vals, color) {
+  function spark(all, color) {
+    const vals = all.filter(v => v != null);
+    if (vals.length < 2) return '';
     const min = Math.min(...vals), max = Math.max(...vals), range = max - min || 1;
     const pts = vals.map((v, i) => {
       const x = (i / (vals.length - 1)) * 68;
@@ -636,7 +615,7 @@ function renderKPI() {
     const delta = c.d;
     const dClass = delta == null ? 'd-n' : delta > 0 ? 'd-up' : delta < 0 ? 'd-dn' : 'd-n';
     const dSign = delta > 0 ? '+' : '';
-    const dText = delta != null ? `<span class="${dClass}">${dSign}${fmt(delta, 2)} ${c.unit}</span>` : `<span class="d-n">vs gestern</span>`;
+    const dText = delta != null ? `<span class="${dClass}">${dSign}${fmt(delta, 2)} ${c.unit}</span>` : `<span class="d-n">kein Vergleich</span>`;
     return `<div class="kpi">
       <div class="kpi-accent" style="background:${c.color}"></div>
       <div class="kpi-label">${c.label}</div>
@@ -649,17 +628,21 @@ function renderKPI() {
 // ═══════════════════════════════════════════════════════════════════
 // CHARTS
 // ═══════════════════════════════════════════════════════════════════
-function makeLabels(count) {
-  return data.slice(0, count).reverse().map(s => {
+function recent() {
+  const since = Date.now() - 90 * 24 * 3600 * 1000;
+  return data.filter(s => new Date(s.date) >= since).reverse();
+}
+
+function makeLabels(rows) {
+  return rows.map(s => {
     const d = new Date(s.date);
     return `${d.getDate().toString().padStart(2,'0')}.${(d.getMonth()+1).toString().padStart(2,'0')}`;
   });
 }
 
 function renderCharts() {
-  const N = 90;
-  const rev = data.slice(0, N).reverse();
-  const labels = makeLabels(N);
+  const rev = recent();
+  const labels = makeLabels(rev);
 
   makeSVGChart('ch-weight', [{
     key: 'weight', values: rev.map(s => s.weight),
@@ -685,7 +668,7 @@ function renderCharts() {
 // ═══════════════════════════════════════════════════════════════════
 // SESSION DETAIL
 // ═══════════════════════════════════════════════════════════════════
-function sessionDetailHTML(s) {
+function sessionDetailHTML(s, full) {
   const pc = phaseColor(s.phase);
   const phasePct = Math.min(100, (s.phase / 10) * 100);
   const phaseRating = s.phase >= 7 ? 'Exzellent' : s.phase >= 5 ? 'Gut' : s.phase >= 3 ? 'Ausreichend' : 'Niedrig';
@@ -697,23 +680,22 @@ function sessionDetailHTML(s) {
     { l: 'Körperwasser', v: fmt(s.water), u: '%', c: '#50c8f0' },
     { l: 'Viszeral-Index', v: fmt(s.visceral, 1), u: '', c: '#f05050' },
     { l: 'Grundumsatz', v: fmt(s.bmr, 0), u: 'kcal', c: '#b8f050' },
-    { l: 'Herzfrequenz', v: String(s.hr), u: 'bpm', c: '#f05050' },
-    { l: 'Gefäßalter', v: String(s.vascular_age), u: 'J', c: '#a0a0b0' },
-    { l: 'Nerven-Score', v: String(s.nerve_score), u: '', c: '#b8f050' },
+    { l: 'Herzfrequenz', v: fmt(s.hr, 0), u: 'bpm', c: '#f05050' },
+    { l: 'Gefäßalter', v: fmt(s.vascular_age, 0), u: 'J', c: '#a0a0b0' },
+    { l: 'Nerven-Score', v: fmt(s.nerve_score, 0), u: '', c: '#b8f050' },
   ].filter(m => m.v !== '—');
 
-  const seg = s.seg;
+  const m = full.measurement || {};
   const segs = [
-    { l: 'Linker Arm', v: seg.larm, max: 5 },
-    { l: 'Rechter Arm', v: seg.rarm, max: 5 },
-    { l: 'Linkes Bein', v: seg.lleg, max: 15 },
-    { l: 'Rechtes Bein', v: seg.rleg, max: 15 },
-    { l: 'Torso', v: seg.torso, max: 35 },
-  ];
-
-  const ctx = s.context?.oura;
-  const ctxLabels = { sleep_score: 'Schlaf', hrv_ms: 'HRV', rest_hr: 'Ruhepuls', readiness: 'Readiness', steps: 'Schritte', deep_h: 'Tiefschlaf', sleep_h: 'Schlafdauer' };
-  const ctxUnits  = { sleep_score: '', hrv_ms: ' ms', rest_hr: ' bpm', readiness: '', steps: '', deep_h: ' h', sleep_h: ' h' };
+    { l: 'Linker Arm', v: m.muscle_mass_left_arm_kg, max: 5 },
+    { l: 'Rechter Arm', v: m.muscle_mass_right_arm_kg, max: 5 },
+    { l: 'Linkes Bein', v: m.muscle_mass_left_leg_kg, max: 15 },
+    { l: 'Rechtes Bein', v: m.muscle_mass_right_leg_kg, max: 15 },
+    { l: 'Torso', v: m.muscle_mass_torso_kg, max: 35 },
+  ].filter(sg => sg.v != null);
+  const ctxLabels = { sleep_score: 'Schlaf', sleep_duration_h: 'Schlafdauer', deep_sleep_h: 'Tiefschlaf', rem_sleep_h: 'REM', hrv_ms: 'HRV', resting_hr_bpm: 'Ruhepuls', readiness_score: 'Readiness', steps: 'Schritte' };
+  const ctxUnits  = { sleep_duration_h: ' h', deep_sleep_h: ' h', rem_sleep_h: ' h', hrv_ms: ' ms', resting_hr_bpm: ' bpm' };
+  const ai = full.ai_insight;
 
   return `<div class="detail">
     <div class="detail-hd">
@@ -721,7 +703,7 @@ function sessionDetailHTML(s) {
         <div class="detail-ts">${fmtDate(s.date)} · ${fmtTime(s.date)}</div>
         <div style="margin-top:4px"><span class="detail-w">${fmt(s.weight)}</span><span class="detail-wu"> kg</span></div>
       </div>
-      <span class="badge badge-${s.source}">${s.source}</span>
+      <span class="badge badge-${esc(s.source)}">${esc(s.source)}</span>
     </div>
 
     <div class="detail-grid">
@@ -731,7 +713,7 @@ function sessionDetailHTML(s) {
       </div>`).join('')}
     </div>
 
-    <div class="gauge-wrap">
+    ${s.phase != null ? `<div class="gauge-wrap">
       <div class="gauge-hd">
         <div class="gauge-title">Phasenwinkel · Zelluläre Vitalität</div>
         <div class="gauge-rating" style="color:${pc}">${phaseRating} · ${fmt(s.phase, 1)}°</div>
@@ -740,9 +722,9 @@ function sessionDetailHTML(s) {
         <div class="gauge-fill" style="width:${phasePct}%;background:${pc}"></div>
       </div>
       <div class="gauge-labels"><span>0°</span><span>3°</span><span>5°</span><span>7°</span><span>10°</span></div>
-    </div>
+    </div>` : ''}
 
-    <div style="margin-top:14px">
+    ${segs.length ? `<div style="margin-top:14px">
       <div class="card-title" style="margin-bottom:8px">Segmentale Muskelmasse</div>
       <div class="seg-grid">
         ${segs.map(sg => `<div class="seg-item">
@@ -751,28 +733,28 @@ function sessionDetailHTML(s) {
           <div class="seg-val">${fmt(sg.v)} kg</div>
         </div>`).join('')}
       </div>
-    </div>
-
-    ${ctx ? `
-    <div class="ctx-src">◈ Oura Ring</div>
-    <div class="chip-row">
-      ${Object.entries(ctxLabels).map(([k, l]) => ctx[k] != null ? `
-        <div class="chip"><span class="chip-lbl">${l}</span><span class="chip-val">${k.includes('_h') ? fmt(ctx[k], 1) : Math.round(ctx[k])}${ctxUnits[k]}</span></div>
-      ` : '').join('')}
     </div>` : ''}
 
-    <div class="insight">
-      <div class="insight-tag">◈ KI-Analyse · claude-sonnet-4</div>
-      <div class="insight-body">${s.ai.summary}</div>
-      <div class="insight-sec">
+    ${Object.entries(full.context || {}).map(([src, ctx]) => `
+    <div class="ctx-src">◈ ${esc(src)}</div>
+    <div class="chip-row">
+      ${Object.entries(ctxLabels).map(([k, l]) => ctx[k] != null ? `
+        <div class="chip"><span class="chip-lbl">${l}</span><span class="chip-val">${k.endsWith('_h') ? fmt(ctx[k], 1) : Math.round(ctx[k])}${ctxUnits[k] || ''}</span></div>
+      ` : '').join('')}
+    </div>`).join('')}
+
+    ${ai ? `<div class="insight">
+      <div class="insight-tag">◈ KI-Analyse · ${esc(ai.model_used)}</div>
+      <div class="insight-body">${esc(ai.summary)}</div>
+      ${ai.trends ? `<div class="insight-sec">
         <div class="insight-sec-title">Trends</div>
-        <div class="insight-body">${s.ai.trends}</div>
-      </div>
-      <div class="insight-sec">
+        <div class="insight-body">${esc(ai.trends)}</div>
+      </div>` : ''}
+      ${ai.recommendations ? `<div class="insight-sec">
         <div class="insight-sec-title">Empfehlungen</div>
-        <div class="insight-body">${s.ai.recs}</div>
-      </div>
-    </div>
+        <div class="insight-body">${esc(ai.recommendations)}</div>
+      </div>` : ''}
+    </div>` : ''}
   </div>`;
 }
 
@@ -789,17 +771,19 @@ function renderHistory() {
       <td style="color:#f0a840">${fmt(s.fat)}%</td>
       <td style="color:#50c8f0">${fmt(s.muscle)}</td>
       <td style="color:${phaseColor(s.phase)}">${fmt(s.phase, 1)}</td>
-      <td>${s.hr}</td>
-      <td><span class="badge badge-${s.source}">${s.source}</span></td>
+      <td>${fmt(s.hr, 0)}</td>
+      <td><span class="badge badge-${esc(s.source)}">${esc(s.source)}</span></td>
     </tr>`;
   }).join('');
 }
 
-function selectSession(id) {
+async function selectSession(id) {
   selectedId = id;
   renderHistory();
   const s = data.find(x => x.id === id);
-  if (s) document.getElementById('hist-detail').innerHTML = sessionDetailHTML(s);
+  if (!s) return;
+  const full = await api(`/api/sessions/${id}`);
+  if (selectedId === id) document.getElementById('hist-detail').innerHTML = sessionDetailHTML(s, full);
 }
 
 // ═══════════════════════════════════════════════════════════════════
@@ -827,8 +811,8 @@ function renderTrends() {
 
   // Need to wait for DOM then render
   setTimeout(() => {
-    const rev = data.slice(0, 90).reverse();
-    const labels = makeLabels(90);
+    const rev = recent();
+    const labels = makeLabels(rev);
     metrics.forEach(m => {
       makeSVGChart(`tc-${m.key}`, [{ key: m.key, values: rev.map(s => s[m.key]), color: m.color, area: true, labels }]);
     });
@@ -838,39 +822,69 @@ function renderTrends() {
 // ═══════════════════════════════════════════════════════════════════
 // MEASURE BUTTON
 // ═══════════════════════════════════════════════════════════════════
-function triggerMeasure(btn) {
-  const orig = btn.innerHTML;
-  btn.innerHTML = '<span class="spin"></span> Messung läuft…';
+async function triggerMeasure(btn) {
   btn.disabled = true;
-  setTimeout(() => {
-    btn.innerHTML = orig;
+  try {
+    await api('/api/sessions/trigger', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
+    });
+    alert('Messung ausgelöst — bitte auf die Waage treten.');
+  } catch (err) {
+    alert(`Messen ist von hier aus nicht möglich: ${err.message}\n\nIm Terminal: body-tracker measure`);
+  } finally {
     btn.disabled = false;
-    alert('Messung ausgelöst — bitte auf die Waage treten.\n\nIn der echten App verbindet sich das System jetzt mit der Waage.');
-  }, 1800);
+  }
 }
 
 // ═══════════════════════════════════════════════════════════════════
 // INIT
 // ═══════════════════════════════════════════════════════════════════
-function init() {
-  const latest = data[0];
-  document.getElementById('dash-sub').textContent =
-    `Letzte Messung: ${fmtDate(latest.date)} · ${fmtTime(latest.date)} · ${data.length} Datenpunkte`;
-  document.getElementById('today-sub').textContent = fmtDate(latest.date);
-  document.getElementById('today-detail').innerHTML = sessionDetailHTML(latest);
-
-  renderKPI();
-  renderHistory();
-  selectSession(selectedId);
-  renderTrends();
-
-  // Delay charts slightly to ensure layout is calculated
-  setTimeout(() => {
-    renderCharts();
-    // Re-render on resize
-    window.addEventListener('resize', renderCharts);
-  }, 50);
+function renderHardware(status) {
+  const items = [
+    `Waage · ${status.scale_adapter}`,
+    `Kamera · ${status.camera_adapter}`,
+    ...status.active_wearables.map(w => `Wearable · ${w}`),
+  ];
+  document.getElementById('hw-list').innerHTML = items.map(label =>
+    `<div class="hw-item"><div class="hw-dot"></div><div class="hw-label">${esc(label)}</div></div>`
+  ).join('');
 }
+
+async function init() {
+  const sub = document.getElementById('dash-sub');
+  try {
+    const [list, status] = await Promise.all([
+      api('/api/sessions?limit=1000'), api('/api/system/status'),
+    ]);
+    renderHardware(status);
+    data = list.sessions.map(toSession);
+    if (!data.length) {
+      sub.textContent = 'Noch keine Messungen';
+      document.getElementById('today-detail').textContent = 'Noch keine Messungen';
+      return;
+    }
+    const latest = data[0];
+    sub.textContent = `Letzte Messung: ${fmtDate(latest.date)} · ${fmtTime(latest.date)} · ${data.length} ${data.length === 1 ? 'Messung' : 'Messungen'}`;
+    document.getElementById('today-sub').textContent = fmtDate(latest.date);
+    document.getElementById('today-detail').innerHTML =
+      sessionDetailHTML(latest, await api(`/api/sessions/${latest.id}`));
+
+    renderKPI();
+    renderTrends();
+    await selectSession(latest.id);
+    renderCharts();
+    window.addEventListener('resize', renderCharts);
+  } catch (err) {
+    sub.textContent = `Daten konnten nicht geladen werden: ${err.message}`;
+  }
+}
+
+// Charts measure their container, so redraw when a hidden page becomes visible
+document.querySelectorAll('[data-view]').forEach(el => el.addEventListener('click', () => {
+  if (!data.length) return;
+  renderCharts();
+  if (el.dataset.view === 'trends') renderTrends();
+}));
 
 init();
 </script>
