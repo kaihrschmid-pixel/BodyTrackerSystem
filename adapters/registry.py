@@ -32,6 +32,7 @@ _SCALE_REGISTRY: dict[str, str] = {
     "manual":   "adapters.scales.manual:ManualAdapter",
     "withings": "adapters.scales.withings:WithingsScaleAdapter",
     "ble":      "adapters.scales.ble:BLEScaleAdapter",
+    "apple_health": "adapters.scales.apple_health:AppleHealthScaleAdapter",
 }
 
 # ---------------------------------------------------------------------------
